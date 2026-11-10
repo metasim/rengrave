@@ -156,7 +156,7 @@ struct ShaperInner {
     face: u32,
     tol: f64,
     factor: f64,
-    shaper_data: harfrust::ShaperData,
+    shaper_font: harfrust::Font,
     glyphs: Mutex<HashMap<u32, Arc<Glyph>>>,
 }
 
@@ -178,10 +178,11 @@ impl PartialEq for Shaper {
 impl Shaper {
     /// A shaper for face `face` of the font in `data`, using `reader`'s scaling.
     pub(crate) fn new(data: FontData, face: u32, reader: &OutlineReader<'_>) -> Result<Self> {
-        let font = Self::font_ref(&data, face)?;
+        let shaper_font = harfrust::Font::new(data.clone(), face)
+            .ok_or_else(|| Error::Font("unable to parse font for shaping".into()))?;
         Ok(Self {
             inner: Arc::new(ShaperInner {
-                shaper_data: harfrust::ShaperData::new(&font),
+                shaper_font,
                 tol: reader.tolerance(),
                 factor: reader.factor(),
                 data,
@@ -202,15 +203,15 @@ impl Shaper {
     /// Glyphs come in the order they are drawn from left to right. The line must not contain
     /// line breaks. `features` turns off kerning or ligatures.
     pub fn shape(&self, text: &str, features: ShapeFeatures) -> Vec<ShapedGlyph> {
-        let Ok(font) = Self::font_ref(&self.inner.data, self.inner.face) else {
-            return Vec::new();
-        };
-        let shaper = self.inner.shaper_data.shaper(&font).build();
-        let mut buffer = harfrust::UnicodeBuffer::new();
-        buffer.push_str(text);
-        buffer.guess_segment_properties();
+        let font = harfrust::ShaperFont::new(&self.inner.shaper_font);
+        let mut shaped = harfrust::Buffer::new();
+        shaped.push_str(text);
+        shaped.guess_segment_properties();
         let disabled = features.disabled();
-        let shaped = shaper.shape(buffer, harfrust::ShapeOptions::new().features(&disabled));
+        let options = harfrust::ShapeOptions::new().features(&disabled);
+        if harfrust::shape(&font, &mut shaped, options).is_err() {
+            return Vec::new();
+        }
         let k = self.inner.factor;
         shaped
             .glyph_infos()
