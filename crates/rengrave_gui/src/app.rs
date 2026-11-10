@@ -15,7 +15,7 @@ use egui::{CentralPanel, Key, KeyboardShortcut, Modifiers, Panel, RichText, Ui};
 use rengrave_core::font::extension_upper;
 use rengrave_core::{
     CarvePath, CarvePoint, CleanupBit, CleanupOps, CutType, Design, FontCatalog, FontCoverage,
-    FontRef, GcodeProgram, InputType, Issue, Justify, Settings, Units,
+    FontRef, GcodeProgram, InputType, Issue, Justify, Settings, SurfacePath, Units,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -156,6 +156,7 @@ pub struct RengraveApp {
 
     design: Option<Arc<Design>>,
     carve: Option<Arc<CarvePath>>,
+    surface: Option<Arc<SurfacePath>>,
     clean_straight: Option<Arc<Vec<CarvePoint>>>,
     clean_v_bit: Option<Arc<Vec<CarvePoint>>>,
     /// The inputs of the visible cleanup paths.
@@ -247,6 +248,7 @@ impl RengraveApp {
             cleanup_busy: false,
             design: None,
             carve: None,
+            surface: None,
             clean_straight: None,
             clean_v_bit: None,
             cleanup_inputs: None,
@@ -310,14 +312,14 @@ impl RengraveApp {
 
     /// Whether the visible toolpath is out of date, or was never calculated.
     pub(crate) fn carve_is_stale(&self) -> bool {
-        self.settings.cut_type == CutType::VCarve && self.carve.is_none()
+        self.settings.is_v_carve() && self.carve.is_none()
     }
 
     /// Whether the job has something ready to write as G-code.
     pub fn can_write_gcode(&self) -> bool {
         self.issues.is_empty()
             && self.design.is_some()
-            && (self.settings.cut_type != CutType::VCarve || self.carve.is_some())
+            && (!self.settings.is_v_carve() || self.carve.is_some())
             && !self.busy
             && !self.settings_are_pending()
     }
@@ -406,6 +408,7 @@ impl RengraveApp {
         self.cleanup_request += 1;
         self.cleanup_busy = false;
         self.carve = None;
+        self.surface = None;
         self.clean_straight = None;
         self.clean_v_bit = None;
         self.gcode_cache = None;
@@ -477,6 +480,7 @@ impl RengraveApp {
                 coverage,
                 ..
             } => {
+                self.surface = Self::surface_path(&design, &self.settings);
                 self.design = Some(design);
                 self.warnings = warnings;
                 self.font_coverage = coverage;
@@ -546,6 +550,15 @@ impl RengraveApp {
         }
     }
 
+    /// The surfacing toolpath for a surfacing job, or `None` for any other.
+    fn surface_path(design: &Design, settings: &Settings) -> Option<Arc<SurfacePath>> {
+        settings
+            .input_type
+            .is_surface()
+            .then(|| SurfacePath::calculate(design, settings).ok().map(Arc::new))
+            .flatten()
+    }
+
     /// Returns the G-code program for the current settings and results.
     pub fn gcode(&mut self) -> Result<Arc<Vec<String>>, String> {
         if let Some(cache) = &self.gcode_cache
@@ -555,6 +568,12 @@ impl RengraveApp {
             return cache.lines.clone();
         }
         let lines = match &self.design {
+            Some(design) if self.settings.input_type.is_surface() => {
+                SurfacePath::calculate(design, &self.settings)
+                    .and_then(|path| GcodeProgram::generate_surface(&path, &self.settings))
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            }
             Some(design) => GcodeProgram::generate(design, self.carve.as_deref(), &self.settings)
                 .map(Arc::new)
                 .map_err(|e| e.to_string()),
@@ -1150,6 +1169,7 @@ impl RengraveApp {
                 let scene = Scene {
                     design: self.design.clone(),
                     carve: self.carve.clone(),
+                    surface: self.surface.clone(),
                     clean_straight: self.clean_straight.clone(),
                     clean_v_bit: self.clean_v_bit.clone(),
                 };
@@ -1218,7 +1238,7 @@ impl RengraveApp {
         self.fit_button(ui);
         ui.separator();
         ui.options_menu("Layers", "What the preview shows", |ui| {
-            if self.settings.cut_type == CutType::VCarve {
+            if self.settings.is_v_carve() {
                 ui.checkbox(&mut self.settings.show_v_area, "Carved area")
                     .on_hover_text("Show the area cut by the V-bit");
                 ui.checkbox(&mut self.settings.show_v_path, "Tool path")

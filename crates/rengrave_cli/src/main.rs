@@ -8,7 +8,8 @@ use rengrave_core::font::Font;
 use rengrave_core::unicode_blocks::UnicodeBlock;
 use rengrave_core::{
     AppSettings, ArcFit, BitShape, CheckScope, CleanupBit, CutType, FontCatalog, FontRef,
-    GcodeProgram, InputType, Job, Justify, Origin, Progress, Settings, Tracer, Units,
+    GcodeProgram, InputType, Job, Justify, Origin, Progress, Settings, SurfacePattern, Tracer,
+    Units,
 };
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -114,6 +115,13 @@ enum CliArcFit {
 enum CliScope {
     Char,
     All,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum CliPattern {
+    ZigZag,
+    OneWay,
+    Spiral,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -284,6 +292,34 @@ struct JobArgs {
     #[arg(long, help_heading = "V-carve")]
     inlay: bool,
 
+    /// Surface a rectangle of stock instead of engraving: WIDTHxHEIGHT, such as "6x4". The depth
+    /// is --depth, and --pass-depth and --finish-stock limit and finish the passes.
+    #[arg(
+        long,
+        value_name = "WxH",
+        help_heading = "Surfacing",
+        conflicts_with_all = ["text", "image", "font_page"]
+    )]
+    surface: Option<String>,
+    /// Diameter of the surfacing bit.
+    #[arg(long, help_heading = "Surfacing")]
+    surface_dia: Option<f64>,
+    /// Distance between passes, as a percentage of the bit diameter.
+    #[arg(long, help_heading = "Surfacing")]
+    surface_step: Option<f64>,
+    /// How far the center of the bit travels past each edge of the area.
+    #[arg(long, help_heading = "Surfacing")]
+    overshoot: Option<f64>,
+    /// How the bit sweeps the area.
+    #[arg(long, value_enum, help_heading = "Surfacing")]
+    pattern: Option<CliPattern>,
+    /// Sweep along Y instead of X.
+    #[arg(long, help_heading = "Surfacing")]
+    along_y: bool,
+    /// Conventional milling rather than climb milling, for a clockwise spindle.
+    #[arg(long, help_heading = "Surfacing")]
+    conventional: bool,
+
     /// Print progress to standard error.
     #[arg(short, long)]
     verbose: bool,
@@ -343,6 +379,35 @@ impl JobArgs {
         if let Some(image) = &self.image {
             s.image_file.clone_from(image);
             s.input_type = InputType::Image;
+        }
+        if let Some(size) = &self.surface {
+            let (width, height) = size
+                .split_once(['x', 'X'])
+                .and_then(|(w, h)| Some((w.trim().parse().ok()?, h.trim().parse().ok()?)))
+                .ok_or_else(|| format!("--surface expects WIDTHxHEIGHT, got {size:?}"))?;
+            s.input_type = InputType::Surface;
+            s.surface_width = width;
+            s.surface_height = height;
+        }
+        if let Some(v) = self.surface_dia {
+            s.surface_dia = v;
+        }
+        if let Some(v) = self.surface_step {
+            s.surface_step = v;
+        }
+        if let Some(v) = self.overshoot {
+            s.surface_overshoot = v;
+        }
+        if let Some(v) = self.pattern {
+            s.surface_pattern = match v {
+                CliPattern::ZigZag => SurfacePattern::ZigZag,
+                CliPattern::OneWay => SurfacePattern::OneWay,
+                CliPattern::Spiral => SurfacePattern::Spiral,
+            };
+        }
+        s.surface_along_y |= self.along_y;
+        if self.conventional {
+            s.surface_climb = false;
         }
         if let Some(t) = self.tracer {
             s.tracer = match t {
@@ -437,10 +502,18 @@ impl JobArgs {
             s.v_step_len = v;
         }
         if let Some(v) = self.finish_stock {
-            s.v_rough_stock = v;
+            if s.input_type.is_surface() {
+                s.surface_finish = v;
+            } else {
+                s.v_rough_stock = v;
+            }
         }
         if let Some(v) = self.pass_depth {
-            s.v_max_cut = v;
+            if s.input_type.is_surface() {
+                s.surface_max_cut = v;
+            } else {
+                s.v_max_cut = v;
+            }
         }
         if let Some(v) = self.check {
             s.v_check_scope = match v {
@@ -657,6 +730,46 @@ mod tests {
         let s = job_args(&["--units", "mm"]).settings().unwrap();
         assert_eq!(s.units, Units::Millimeters);
         assert_eq!(s.y_scale, 50.8);
+    }
+
+    #[test]
+    fn surface_options_map_to_settings() {
+        let s = job_args(&[
+            "--surface",
+            "6x4.5",
+            "--surface-dia",
+            "1.25",
+            "--surface-step",
+            "60",
+            "--overshoot",
+            "0.4",
+            "--pattern",
+            "spiral",
+            "--along-y",
+            "--conventional",
+            "--depth",
+            "-0.03",
+            "--pass-depth",
+            "-0.01",
+            "--finish-stock",
+            "0.005",
+        ])
+        .settings()
+        .unwrap();
+        assert_eq!(s.input_type, InputType::Surface);
+        assert_eq!((s.surface_width, s.surface_height), (6.0, 4.5));
+        assert_eq!((s.surface_dia, s.surface_step), (1.25, 60.0));
+        assert_eq!(s.surface_overshoot, 0.4);
+        assert_eq!(s.surface_pattern, SurfacePattern::Spiral);
+        assert!(s.surface_along_y && !s.surface_climb);
+        assert_eq!(
+            (s.z_cut, s.surface_max_cut, s.surface_finish),
+            (-0.03, -0.01, 0.005)
+        );
+        // The V-carve settings of the same names are left alone.
+        assert_eq!(s.v_max_cut, Settings::default().v_max_cut);
+        assert!(s.validate().is_empty());
+        assert!(job_args(&["--surface", "6"]).settings().is_err());
     }
 
     #[test]

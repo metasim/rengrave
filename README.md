@@ -14,6 +14,9 @@ reference programs. It runs with no helper programs and uses the fonts installed
 - **V-carving** with V-bits, ball-nose bits, and straight bits, including multi-pass roughing,
   depth limits, and prismatic cuts for inlays
 - **Engraving** of outlines at constant depth
+- **Surfacing** of a rectangle of stock with a surfacing bit or end mill, in zig-zag, one-way, or
+  spiral passes, with a depth limit per pass and an optional finish pass (`--surface 6x4` on the
+  command line, or the Surface source in the application)
 - **Text** in any installed font, or in CXF stroke fonts and TrueType/OpenType files you add to
   your font library, with justification, spacing, rotation, mirroring, and placement on a circle.
   TrueType and OpenType text is shaped like egui's text: kerning, ligatures, combining marks, and

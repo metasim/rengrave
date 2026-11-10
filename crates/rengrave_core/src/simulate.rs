@@ -259,6 +259,9 @@ impl Simulation {
 
     /// The tool that the settings describe.
     fn tool_for(settings: &Settings, deepest: f64) -> Tool {
+        if settings.input_type.is_surface() {
+            return Tool::new(1, "surfacing", ToolShape::FlatEndMill, settings.surface_dia);
+        }
         if settings.cut_type == CutType::Engrave {
             let diameter = settings.stroke_thickness.max(1e-6);
             return Tool::new(1, "engraver", ToolShape::FlatEndMill, diameter);

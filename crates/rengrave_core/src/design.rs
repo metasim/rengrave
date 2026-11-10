@@ -230,10 +230,13 @@ impl Design {
     /// reported in [`Design::missing_chars`] and skipped.
     pub fn layout(font: &Font, settings: &Settings) -> Result<Self> {
         settings.ensure_valid()?;
+        if settings.input_type.is_surface() {
+            return Ok(Self::surface_area(settings));
+        }
         if font.is_empty() {
             return Err(Error::NothingToCut(match settings.input_type {
                 InputType::Text | InputType::FontPage => "No font characters loaded".into(),
-                InputType::Image => "No image loaded".into(),
+                InputType::Image | InputType::Surface => "No image loaded".into(),
             }));
         }
         let is_text = settings.input_type.uses_font();

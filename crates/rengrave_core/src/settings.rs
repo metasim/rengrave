@@ -86,12 +86,30 @@ named_enum!(
         FontPage => "font-page",
         /// A DXF drawing or a traced raster image.
         Image => "image",
+        /// A rectangle of stock to face with a surfacing bit or end mill.
+        Surface => "surface",
+    }
+);
+named_enum!(
+    /// How a surfacing bit sweeps the area.
+    SurfacePattern {
+        /// Back and forth along parallel lines, cutting on every stroke.
+        ZigZag => "zig-zag",
+        /// Parallel lines that all run the same way, with a rapid return between them.
+        OneWay => "one-way",
+        /// Concentric rectangles, from the outside in.
+        Spiral => "spiral",
     }
 );
 impl InputType {
     /// Returns `true` if the design is made of font characters rather than a drawing.
     pub const fn uses_font(self) -> bool {
         matches!(self, Self::Text | Self::FontPage)
+    }
+
+    /// Returns `true` if the design is a rectangle to surface rather than outlines to cut.
+    pub const fn is_surface(self) -> bool {
+        matches!(self, Self::Surface)
     }
 }
 
@@ -419,6 +437,29 @@ pub struct Settings {
     /// How ambiguous pixel corners are resolved.
     pub bmp_turn_policy: TurnPolicy,
 
+    // ---- Surfacing
+    /// Width of the area to surface, along X.
+    pub surface_width: f64,
+    /// Height of the area to surface, along Y.
+    pub surface_height: f64,
+    /// Diameter of the surfacing bit.
+    pub surface_dia: f64,
+    /// Distance between passes, as a percentage of the bit diameter.
+    pub surface_step: f64,
+    /// How far the center of the bit travels past each edge of the area.
+    pub surface_overshoot: f64,
+    /// How the bit sweeps the area.
+    pub surface_pattern: SurfacePattern,
+    /// Sweep along Y instead of X.
+    pub surface_along_y: bool,
+    /// Climb mill (a clockwise spindle with the material on the left of the cut) rather than
+    /// conventional mill.
+    pub surface_climb: bool,
+    /// Deepest cut of one pass; negative.
+    pub surface_max_cut: f64,
+    /// Depth left by the roughing passes for a final pass to remove; zero for none.
+    pub surface_finish: f64,
+
     // ---- Preview preferences stored with the settings
     /// Show the origin axes.
     pub show_axis: bool,
@@ -501,6 +542,16 @@ impl Default for Settings {
             bmp_opt_tolerance: 0.2,
             bmp_long_curve: true,
             bmp_turn_policy: TurnPolicy::Minority,
+            surface_width: 6.0,
+            surface_height: 4.0,
+            surface_dia: 1.0,
+            surface_step: 80.0,
+            surface_overshoot: 0.5,
+            surface_pattern: SurfacePattern::ZigZag,
+            surface_along_y: false,
+            surface_climb: true,
+            surface_max_cut: -0.02,
+            surface_finish: 0.0,
             show_axis: true,
             show_box: true,
             show_thick: true,
@@ -527,6 +578,11 @@ impl Settings {
         })
     }
 
+    /// Returns `true` if the job V-carves a design, rather than engraving it or surfacing.
+    pub fn is_v_carve(&self) -> bool {
+        self.cut_type == CutType::VCarve && !self.input_type.is_surface()
+    }
+
     /// Default settings in the requested units, with lengths at sensible metric values.
     pub fn with_units(units: Units) -> Self {
         let mut settings = Self::default();
@@ -549,6 +605,70 @@ impl Settings {
                 issues.push(Issue { field, message });
             }
         };
+        if self.input_type.is_surface() {
+            check(positive(self.feed), "feed", "Feed should be greater than 0");
+            check(
+                non_negative(self.plunge),
+                "plunge",
+                "Plunge rate should be greater than or equal to 0",
+            );
+            check(
+                self.z_safe.is_finite(),
+                "z_safe",
+                "Safe Z should be a number",
+            );
+            check(
+                self.z_cut < 0.0 && self.z_cut.is_finite(),
+                "z_cut",
+                "Surface depth should be less than 0",
+            );
+            check(
+                positive(self.surface_width),
+                "surface_width",
+                "Width should be greater than 0",
+            );
+            check(
+                positive(self.surface_height),
+                "surface_height",
+                "Height should be greater than 0",
+            );
+            check(
+                positive(self.surface_dia),
+                "surface_dia",
+                "Bit diameter should be greater than 0",
+            );
+            check(
+                self.surface_step > 0.0 && self.surface_step <= 100.0,
+                "surface_step",
+                "Step over should be between 0% and 100%",
+            );
+            check(
+                non_negative(self.surface_overshoot),
+                "surface_overshoot",
+                "Overshoot should be greater than or equal to 0",
+            );
+            check(
+                self.surface_max_cut < 0.0 && self.surface_max_cut.is_finite(),
+                "surface_max_cut",
+                "Depth per pass should be less than 0",
+            );
+            check(
+                non_negative(self.surface_finish) && self.surface_finish < -self.z_cut,
+                "surface_finish",
+                "Finish allowance should be zero or less than the depth",
+            );
+            check(
+                self.x_origin.is_finite(),
+                "x_origin",
+                "X offset should be a number",
+            );
+            check(
+                self.y_origin.is_finite(),
+                "y_origin",
+                "Y offset should be a number",
+            );
+            return issues;
+        }
         let is_text = self.input_type.uses_font();
         let is_carve = self.cut_type == CutType::VCarve;
 
@@ -768,6 +888,12 @@ impl Settings {
             &mut self.accuracy,
             &mut self.clean_v,
             &mut self.clean_dia,
+            &mut self.surface_width,
+            &mut self.surface_height,
+            &mut self.surface_dia,
+            &mut self.surface_overshoot,
+            &mut self.surface_max_cut,
+            &mut self.surface_finish,
         ] {
             *value = round_significant(*value * factor, 3);
         }
@@ -1059,6 +1185,16 @@ impl Settings {
             ),
         );
         set("tracer", self.tracer.to_string());
+        set("surf_width", self.surface_width.to_string());
+        set("surf_height", self.surface_height.to_string());
+        set("surf_dia", self.surface_dia.to_string());
+        set("surf_step", self.surface_step.to_string());
+        set("surf_over", self.surface_overshoot.to_string());
+        set("surf_pattern", self.surface_pattern.to_string());
+        set("surf_along_y", flag(self.surface_along_y).to_string());
+        set("surf_climb", flag(self.surface_climb).to_string());
+        set("surf_max_cut", self.surface_max_cut.to_string());
+        set("surf_finish", self.surface_finish.to_string());
         let codes: Vec<u32> = self.text.chars().map(|c| c as u32).collect();
         if codes.is_empty() {
             out.push("(fengrave_set TCODE )".to_string());
@@ -1235,6 +1371,16 @@ impl Settings {
                 }
             }
             "tracer" => self.tracer = value.parse()?,
+            "surf_width" => self.surface_width = num(value)?,
+            "surf_height" => self.surface_height = num(value)?,
+            "surf_dia" => self.surface_dia = num(value)?,
+            "surf_step" => self.surface_step = num(value)?,
+            "surf_over" => self.surface_overshoot = num(value)?,
+            "surf_pattern" => self.surface_pattern = value.parse()?,
+            "surf_along_y" => self.surface_along_y = flag(value)?,
+            "surf_climb" => self.surface_climb = flag(value)?,
+            "surf_max_cut" => self.surface_max_cut = num(value)?,
+            "surf_finish" => self.surface_finish = num(value)?,
             // Stored by F-Engrave but with no meaning here.
             "v_pplot" | "NGC_DIR" => {}
             other => return Err(format!("unknown setting {other:?}")),

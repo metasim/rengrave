@@ -226,7 +226,12 @@ fn starts_and_calculates_default_job() {
 
 #[test]
 fn every_tab_renders_in_every_mode() {
-    for input in [InputType::Text, InputType::FontPage, InputType::Image] {
+    for input in [
+        InputType::Text,
+        InputType::FontPage,
+        InputType::Image,
+        InputType::Surface,
+    ] {
         for cut in [CutType::VCarve, CutType::Engrave] {
             for bit in [BitShape::VBit, BitShape::Ball, BitShape::Flat] {
                 for units in [Units::Inches, Units::Millimeters] {
@@ -479,6 +484,28 @@ fn opening_a_dxf_through_the_dialog_loads_it() {
         field.accesskit_node().value().as_deref(),
         Some("drawing.dxf")
     );
+}
+
+#[test]
+fn surface_can_be_chosen_and_produces_a_program() {
+    let (mut harness, _) = harness();
+    click(&mut harness, "Surface");
+    settle(&mut harness);
+    assert_eq!(harness.state().settings.input_type, InputType::Surface);
+    let design = harness.state().design().unwrap();
+    assert_eq!(design.segments.len(), 4);
+    harness.state_mut().settings.z_cut = -0.04;
+    harness.state_mut().tab = Tab::Toolpath;
+    settle(&mut harness);
+    click(&mut harness, "Spiral");
+    settle(&mut harness);
+    assert_eq!(
+        harness.state().settings.surface_pattern,
+        rengrave_core::SurfacePattern::Spiral
+    );
+    let lines = harness.state_mut().gcode().unwrap();
+    assert!(lines.iter().any(|l| l.starts_with("G1 X")));
+    assert!(harness.state().can_write_gcode());
 }
 
 #[test]

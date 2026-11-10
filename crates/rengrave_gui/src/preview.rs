@@ -6,7 +6,7 @@
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
 use rengrave_core::geom::Bounds;
-use rengrave_core::{CarvePath, CarvePoint, CutType, Design, Settings};
+use rengrave_core::{CarvePath, CarvePoint, CutType, Design, Settings, SurfacePath};
 use std::sync::Arc;
 
 /// Colors that hold up against the theme's panel color.
@@ -135,6 +135,8 @@ pub struct Scene {
     pub design: Option<Arc<Design>>,
     /// The V-carve toolpath.
     pub carve: Option<Arc<CarvePath>>,
+    /// The surfacing toolpath.
+    pub surface: Option<Arc<SurfacePath>>,
     /// Straight-bit cleanup positions.
     pub clean_straight: Option<Arc<Vec<CarvePoint>>>,
     /// V-bit cleanup positions.
@@ -426,7 +428,7 @@ impl Preview {
             shapes.push(Shape::rect_filled(rect, 0.0, palette.extent));
         }
 
-        let is_carve = settings.cut_type == CutType::VCarve;
+        let is_carve = settings.is_v_carve();
         if is_carve
             && settings.show_v_area
             && let Some(carve) = &scene.carve
@@ -447,7 +449,7 @@ impl Preview {
         }
 
         // The outline, with engraved thickness where it applies.
-        let width = if !is_carve && settings.show_thick {
+        let width = if !is_carve && settings.show_thick && !settings.input_type.is_surface() {
             ((settings.stroke_thickness as f32) * t.scale).max(1.0)
         } else {
             1.0
@@ -481,6 +483,9 @@ impl Preview {
                 &mut shapes,
             );
         }
+        if let Some(surface) = &scene.surface {
+            Self::surface_lines(surface, settings, t, palette, &mut shapes);
+        }
         if layers.clean_straight
             && let Some(points) = &scene.clean_straight
         {
@@ -498,6 +503,34 @@ impl Preview {
             Self::path_lines(points, t, Stroke::new(1.0, palette.clean_v), &mut shapes);
         }
         shapes
+    }
+
+    /// Draws the area a surfacing bit sweeps, with the line its center follows.
+    fn surface_lines(
+        surface: &SurfacePath,
+        settings: &Settings,
+        t: &ViewTransform,
+        palette: &Palette,
+        out: &mut Vec<Shape>,
+    ) {
+        let swath = Stroke::new(
+            (settings.surface_dia as f32 * t.scale).max(1.0),
+            palette.clean_straight,
+        );
+        let center = Stroke::new(1.0, palette.carve_path);
+        for stroke in [swath, center] {
+            for line in &surface.strokes {
+                out.extend(line.windows(2).map(|pair| {
+                    Shape::line_segment(
+                        [
+                            t.to_screen(pair[0].x, pair[0].y),
+                            t.to_screen(pair[1].x, pair[1].y),
+                        ],
+                        stroke,
+                    )
+                }));
+            }
+        }
     }
 
     /// Converts tool positions to screen polylines, one or more per loop.

@@ -13,7 +13,8 @@ use crate::error::{Error, Result};
 use crate::font::Font;
 use crate::gcode::GcodeProgram;
 use crate::progress::Progress;
-use crate::settings::{CleanupBit, CutType, InputType, Settings};
+use crate::settings::{CleanupBit, InputType, Settings};
+use crate::surface::SurfacePath;
 use crate::trace::ImportedDrawing;
 use crate::vcarve::CarvePath;
 
@@ -43,6 +44,7 @@ impl Job {
                 settings.seg_arc,
                 &Font::codes_in(settings.font_page_codes()),
             )?,
+            InputType::Surface => Font::default(),
             InputType::Image => {
                 if settings.image_file.as_os_str().is_empty() {
                     return Err(Error::Import("no image file selected".into()));
@@ -95,7 +97,7 @@ impl Job {
     /// The toolpath is `None` for engraving jobs.
     pub fn calculate(&self, progress: &Progress) -> Result<(Design, Option<CarvePath>)> {
         let mut design = self.layout()?;
-        let carve = if self.settings.cut_type == CutType::VCarve {
+        let carve = if self.settings.is_v_carve() {
             Some(CarvePath::calculate(&mut design, &self.settings, progress)?)
         } else {
             None
@@ -103,8 +105,17 @@ impl Job {
         Ok((design, carve))
     }
 
+    /// Calculates the toolpath of a surfacing job; see [`InputType::Surface`].
+    pub fn calculate_surface(&self) -> Result<SurfacePath> {
+        SurfacePath::calculate(&self.layout()?, &self.settings)
+    }
+
     /// Runs the whole job, returning the lines of the G-code program.
     pub fn generate_gcode(&self, progress: &Progress) -> Result<Vec<String>> {
+        if self.settings.input_type.is_surface() {
+            let path = self.calculate_surface()?;
+            return GcodeProgram::generate_surface(&path, &self.settings);
+        }
         let (design, carve) = self.calculate(progress)?;
         GcodeProgram::generate(&design, carve.as_ref(), &self.settings)
     }
@@ -130,6 +141,7 @@ impl Job {
 mod tests {
     use super::*;
     use crate::catalog::{FontRef, test_support};
+    use crate::settings::CutType;
 
     /// Loads with the test font, which is what `Settings::default` selects in these tests.
     fn load(settings: Settings) -> Result<Job> {

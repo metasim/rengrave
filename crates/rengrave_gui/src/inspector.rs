@@ -13,7 +13,7 @@ use egui::{CollapsingHeader, Grid, Ui};
 use rengrave_core::unicode_blocks::UnicodeBlock;
 use rengrave_core::{
     ArcFit, BitShape, CheckScope, CleanupBit, CutType, FontRef, HeightCalc, InputType, Justify,
-    Origin, Settings, Tracer, TurnPolicy,
+    Origin, Settings, SurfacePattern, Tracer, TurnPolicy,
 };
 
 const PERCENT: &str = " %";
@@ -44,7 +44,7 @@ impl RengraveApp {
 
     /// The V-carve recalculation controls, which sit in the toolbar beside the view tabs.
     pub(crate) fn carve_controls(&mut self, ui: &mut Ui) {
-        if self.settings.cut_type != CutType::VCarve {
+        if !self.settings.is_v_carve() {
             return;
         }
         // Compact, so that the controls fit inside the height of the tabs.
@@ -84,6 +84,11 @@ impl RengraveApp {
                             "Engrave a page of the characters in a font",
                         ),
                         (InputType::Image, "Image", "Engrave a DXF drawing or bitmap"),
+                        (
+                            InputType::Surface,
+                            "Surface",
+                            "Face a rectangle of stock flat",
+                        ),
                     ],
                 );
                 ui.add_space(4.0);
@@ -94,8 +99,15 @@ impl RengraveApp {
                     InputType::Text => self.text_source(ui),
                     InputType::FontPage => self.font_page_source(ui),
                     InputType::Image => self.image_source(ui),
+                    InputType::Surface => self.surface_source(ui),
                 }
             });
+        if self.settings.input_type.is_surface() {
+            CollapsingHeader::new(ui.section_heading("Position"))
+                .default_open(true)
+                .show(ui, |ui| self.position_section(ui));
+            return;
+        }
         CollapsingHeader::new(ui.section_heading("Size and spacing"))
             .default_open(true)
             .show(ui, |ui| self.size_section(ui));
@@ -107,6 +119,33 @@ impl RengraveApp {
         CollapsingHeader::new(ui.section_heading("Position"))
             .default_open(true)
             .show(ui, |ui| self.position_section(ui));
+    }
+
+    /// The size of the area to surface.
+    fn surface_source(&mut self, ui: &mut Ui) {
+        let unit = self.unit();
+        let issues = self.issues.clone();
+        let mut form = Form {
+            issues: &issues,
+            length_unit: unit,
+        };
+        let s = &mut self.settings;
+        ui.form_grid("surface_area_grid", |ui| {
+            form.length(
+                ui,
+                "Width",
+                "surface_width",
+                "Size of the area along X",
+                &mut s.surface_width,
+            );
+            form.length(
+                ui,
+                "Height",
+                "surface_height",
+                "Size of the area along Y",
+                &mut s.surface_height,
+            );
+        });
     }
 
     fn text_source(&mut self, ui: &mut Ui) {
@@ -579,8 +618,13 @@ impl RengraveApp {
             ui.label("Work origin")
                 .on_hover_text("Which point of the design is X0 Y0");
             ui.origin_grid(&mut self.settings.origin);
-            ui.radio_value(&mut self.settings.origin, Origin::Default, "Design origin")
-                .on_hover_text("The start of the text baseline, or the origin of the file");
+            if self.settings.input_type.is_surface() {
+                ui.radio_value(&mut self.settings.origin, Origin::Default, "Bottom left")
+                    .on_hover_text("The lower left corner of the area, as for Bot-Left");
+            } else {
+                ui.radio_value(&mut self.settings.origin, Origin::Default, "Design origin")
+                    .on_hover_text("The start of the text baseline, or the origin of the file");
+            }
             if self.settings.input_type == InputType::Text && self.settings.text_on_circle {
                 ui.radio_value(
                     &mut self.settings.origin,
@@ -613,6 +657,9 @@ impl RengraveApp {
                 "Added to all Y coordinates",
                 &mut s.y_origin,
             );
+            if s.input_type.is_surface() {
+                return;
+            }
             form.number(
                 ui,
                 Number {
@@ -721,6 +768,15 @@ impl RengraveApp {
     }
 
     fn toolpath_tab(&mut self, ui: &mut Ui) {
+        if self.settings.input_type.is_surface() {
+            CollapsingHeader::new(ui.section_heading("Surfacing"))
+                .default_open(true)
+                .show(ui, |ui| self.surfacing_section(ui));
+            CollapsingHeader::new(ui.section_heading("Feeds and heights"))
+                .default_open(true)
+                .show(ui, |ui| self.machine_section(ui));
+            return;
+        }
         CollapsingHeader::new(ui.section_heading("Cut"))
             .default_open(true)
             .show(ui, |ui| {
@@ -743,7 +799,7 @@ impl RengraveApp {
         CollapsingHeader::new(ui.section_heading("Feeds and heights"))
             .default_open(true)
             .show(ui, |ui| self.machine_section(ui));
-        if self.settings.cut_type == CutType::VCarve {
+        if self.settings.is_v_carve() {
             CollapsingHeader::new(ui.section_heading("Bit"))
                 .default_open(true)
                 .show(ui, |ui| self.bit_section(ui));
@@ -801,7 +857,15 @@ impl RengraveApp {
                 "Height for rapid moves",
                 &mut s.z_safe,
             );
-            if s.cut_type == CutType::Engrave {
+            if s.input_type.is_surface() {
+                form.length(
+                    ui,
+                    "Surface depth",
+                    "z_cut",
+                    "Z of the finished surface, below the top of the stock at Z0 (negative)",
+                    &mut s.z_cut,
+                );
+            } else if s.cut_type == CutType::Engrave {
                 form.length(
                     ui,
                     "Engrave depth",
@@ -810,6 +874,95 @@ impl RengraveApp {
                     &mut s.z_cut,
                 );
             }
+        });
+    }
+
+    /// The bit, the sweep pattern, and the depth steps of a surfacing job.
+    fn surfacing_section(&mut self, ui: &mut Ui) {
+        ui.segmented(
+            &mut self.settings.surface_pattern,
+            &[
+                (
+                    SurfacePattern::ZigZag,
+                    "Zig-zag",
+                    "Back and forth, cutting on every stroke",
+                ),
+                (
+                    SurfacePattern::OneWay,
+                    "One-way",
+                    "Every stroke runs the same way, with a rapid return between them",
+                ),
+                (
+                    SurfacePattern::Spiral,
+                    "Spiral",
+                    "Concentric rectangles from the outside in",
+                ),
+            ],
+        );
+        ui.add_space(4.0);
+        let unit = self.unit();
+        let issues = self.issues.clone();
+        let mut form = Form {
+            issues: &issues,
+            length_unit: unit,
+        };
+        let s = &mut self.settings;
+        let sweeps = s.surface_pattern != SurfacePattern::Spiral;
+        ui.form_grid("surfacing_grid", |ui| {
+            form.length(
+                ui,
+                "Bit diameter",
+                "surface_dia",
+                "Diameter of the surfacing bit or end mill",
+                &mut s.surface_dia,
+            );
+            form.number(
+                ui,
+                Number {
+                    label: "Step over",
+                    field: "surface_step",
+                    tip: "Distance between passes, as a percentage of the bit diameter",
+                    suffix: PERCENT,
+                    speed: 0.5,
+                },
+                &mut s.surface_step,
+            );
+            form.length(
+                ui,
+                "Overshoot",
+                "surface_overshoot",
+                "How far the center of the bit travels past each edge. Half the bit diameter \
+                 takes it just clear of the stock.",
+                &mut s.surface_overshoot,
+            );
+            form.length(
+                ui,
+                "Depth per pass",
+                "surface_max_cut",
+                "Deepest step of one pass (negative)",
+                &mut s.surface_max_cut,
+            );
+            form.length(
+                ui,
+                "Finish stock",
+                "surface_finish",
+                "Material left by the roughing passes for a final pass. Zero for none.",
+                &mut s.surface_finish,
+            );
+            if sweeps {
+                form.check(
+                    ui,
+                    "Sweep along Y",
+                    "Run the strokes along Y instead of X",
+                    &mut s.surface_along_y,
+                );
+            }
+            form.check(
+                ui,
+                "Climb milling",
+                "Climb rather than conventional milling, for a clockwise spindle",
+                &mut s.surface_climb,
+            );
         });
     }
 
@@ -1235,7 +1388,7 @@ impl RengraveApp {
                         ui.label("Y range");
                         ui.monospace(format!("{:.dp$} to {:.dp$}", b.min_y, b.max_y));
                         ui.end_row();
-                        if self.settings.cut_type == CutType::VCarve {
+                        if self.settings.is_v_carve() {
                             ui.label("Deepest cut");
                             ui.monospace(format!("{:.dp$}{unit}", self.settings.max_cut_depth()));
                             ui.end_row();

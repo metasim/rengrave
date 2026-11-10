@@ -12,6 +12,8 @@
 //! 1. Load the source glyphs: [`Job::load`] reads the font or image named by the [`Settings`].
 //! 2. Position the outlines: [`Job::layout`] produces a [`Design`].
 //! 3. Calculate depths, if V-carving: [`CarvePath::calculate`].
+//!    A surfacing job ([`InputType::Surface`]) has no glyphs: [`SurfacePath::calculate`] sweeps
+//!    the rectangle instead.
 //! 4. Write the result: [`GcodeProgram::generate`], [`Design::to_svg`], or
 //!    [`Design::to_dxf`]. [`CleanupPaths`] and [`GcodeProgram::generate_cleanup`] produce the
 //!    optional secondary operations.
@@ -52,6 +54,7 @@ pub mod settings;
 pub mod shaping;
 pub mod simulate;
 pub mod sort;
+pub mod surface;
 pub mod trace;
 pub mod unicode_blocks;
 pub mod vcarve;
@@ -67,7 +70,8 @@ pub use job::Job;
 pub use progress::Progress;
 pub use settings::{
     ArcFit, BitShape, CheckScope, CleanupBit, CleanupOps, CutType, HeightCalc, InputType, Issue,
-    Justify, Origin, Settings, Tracer, TurnPolicy, Units,
+    Justify, Origin, Settings, SurfacePattern, Tracer, TurnPolicy, Units,
 };
 pub use simulate::Simulation;
+pub use surface::SurfacePath;
 pub use vcarve::{CarvePath, CarvePoint};

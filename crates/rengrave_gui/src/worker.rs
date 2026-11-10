@@ -4,8 +4,8 @@
 //! Runs layout and toolpath calculations on a background thread.
 
 use rengrave_core::{
-    CarvePath, CarvePoint, CleanupBit, CleanupPaths, CutType, Design, Error, FontCatalog,
-    FontCoverage, Job, Progress, Settings,
+    CarvePath, CarvePoint, CleanupBit, CleanupPaths, Design, Error, FontCatalog, FontCoverage, Job,
+    Progress, Settings,
 };
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -254,7 +254,7 @@ impl ThreadState {
         let job = self.job.as_ref().expect("loaded by job_for");
         let warnings = job.warnings.clone();
         let design = job.layout()?;
-        let wants_carve = carve && job.settings.cut_type == CutType::VCarve;
+        let wants_carve = carve && job.settings.is_v_carve();
         let settings = job.settings.clone();
         self.send(Update::Layout {
             generation,
