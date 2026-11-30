@@ -1238,7 +1238,19 @@ impl RengraveApp {
         self.fit_button(ui);
         ui.separator();
         ui.options_menu("Layers", "What the preview shows", |ui| {
-            if self.settings.is_v_carve() {
+            let surface = self.settings.input_type.is_surface();
+            if surface {
+                ui.checkbox(&mut self.settings.show_v_area, "Tool coverage")
+                    .on_hover_text(
+                        "Show the ground the bit sweeps, which runs past the stock by the \
+                         overshoot and the bit's radius",
+                    );
+                ui.checkbox(&mut self.settings.show_v_path, "Tool path")
+                    .on_hover_text(
+                        "Show the line the center of the bit follows, from the green start \
+                         to the red end",
+                    );
+            } else if self.settings.is_v_carve() {
                 ui.checkbox(&mut self.settings.show_v_area, "Carved area")
                     .on_hover_text("Show the area cut by the V-bit");
                 ui.checkbox(&mut self.settings.show_v_path, "Tool path")
@@ -1248,6 +1260,11 @@ impl RengraveApp {
                 .on_hover_text("Show grid lines and axis labels behind the design");
             ui.checkbox(&mut self.settings.show_axis, "Origin axes")
                 .on_hover_text("Show arrows along the X and Y axes at the work origin");
+            if surface {
+                ui.checkbox(&mut self.settings.show_box, "Stock")
+                    .on_hover_text("Shade the material to be surfaced");
+                return;
+            }
             ui.checkbox(&mut self.settings.show_box, "Bounding box")
                 .on_hover_text("Shade the smallest rectangle that holds the design");
             ui.checkbox(&mut self.settings.show_thick, "Line thickness")

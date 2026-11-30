@@ -5,7 +5,7 @@
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{Color32, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Vec2, pos2, vec2};
-use rengrave_core::geom::Bounds;
+use rengrave_core::geom::{Bounds, Point};
 use rengrave_core::{CarvePath, CarvePoint, CutType, Design, Settings, SurfacePath};
 use std::sync::Arc;
 
@@ -13,6 +13,7 @@ use std::sync::Arc;
 struct Palette {
     background: Color32,
     extent: Color32,
+    stock: Color32,
     grid: Color32,
     grid_major: Color32,
     label: Color32,
@@ -32,6 +33,7 @@ impl Palette {
                 background: Color32::from_gray(32),
                 // Translucent, so the grid shows through, with a slight warmth like stock.
                 extent: Color32::from_rgba_unmultiplied(170, 120, 70, 36),
+                stock: Color32::from_rgba_unmultiplied(190, 135, 80, 150),
                 grid: Color32::from_gray(50),
                 grid_major: Color32::from_gray(66),
                 label: Color32::from_gray(150),
@@ -47,6 +49,7 @@ impl Palette {
             Self {
                 background: Color32::from_gray(246),
                 extent: Color32::from_rgba_unmultiplied(190, 130, 70, 40),
+                stock: Color32::from_rgba_unmultiplied(200, 140, 80, 150),
                 grid: Color32::from_gray(232),
                 grid_major: Color32::from_gray(212),
                 label: Color32::from_gray(100),
@@ -421,6 +424,14 @@ impl Preview {
         let Some(design) = &scene.design else {
             return shapes;
         };
+        if settings.input_type.is_surface() {
+            if let Some(surface) = &scene.surface {
+                Self::surface_shapes(surface, design, settings, t, palette)
+                    .into_iter()
+                    .for_each(|s| shapes.push(s));
+            }
+            return shapes;
+        }
         if settings.show_box {
             let b = design.bounds;
             let rect =
@@ -449,7 +460,7 @@ impl Preview {
         }
 
         // The outline, with engraved thickness where it applies.
-        let width = if !is_carve && settings.show_thick && !settings.input_type.is_surface() {
+        let width = if !is_carve && settings.show_thick {
             ((settings.stroke_thickness as f32) * t.scale).max(1.0)
         } else {
             1.0
@@ -483,9 +494,6 @@ impl Preview {
                 &mut shapes,
             );
         }
-        if let Some(surface) = &scene.surface {
-            Self::surface_lines(surface, settings, t, palette, &mut shapes);
-        }
         if layers.clean_straight
             && let Some(points) = &scene.clean_straight
         {
@@ -505,32 +513,69 @@ impl Preview {
         shapes
     }
 
-    /// Draws the area a surfacing bit sweeps, with the line its center follows.
-    fn surface_lines(
+    /// Draws a surfacing job, back to front: the ground the bit sweeps (which runs past the stock
+    /// by the overshoot and the bit's radius), the stock to be removed, then the line the bit's
+    /// center follows, from a green start dot to a red end dot.
+    fn surface_shapes(
         surface: &SurfacePath,
+        design: &Design,
         settings: &Settings,
         t: &ViewTransform,
         palette: &Palette,
-        out: &mut Vec<Shape>,
-    ) {
-        let swath = Stroke::new(
-            (settings.surface_dia as f32 * t.scale).max(1.0),
-            palette.clean_straight,
-        );
-        let center = Stroke::new(1.0, palette.carve_path);
-        for stroke in [swath, center] {
+    ) -> Vec<Shape> {
+        let mut out = Vec::new();
+        let screen = |p: &Point| t.to_screen(p.x, p.y);
+        if settings.show_v_area {
+            // Opaque, so overlapping passes do not show as darker bands.
+            let color = palette.background.lerp_to_gamma(palette.carve_area, 0.35);
+            let radius = (settings.surface_dia as f32 * t.scale / 2.0).max(0.5);
+            let swath = Stroke::new(radius * 2.0, color);
             for line in &surface.strokes {
-                out.extend(line.windows(2).map(|pair| {
-                    Shape::line_segment(
-                        [
-                            t.to_screen(pair[0].x, pair[0].y),
-                            t.to_screen(pair[1].x, pair[1].y),
-                        ],
-                        stroke,
-                    )
-                }));
+                out.extend(
+                    line.windows(2).map(|pair| {
+                        Shape::line_segment([screen(&pair[0]), screen(&pair[1])], swath)
+                    }),
+                );
+                // Round the ends and corners, as the bit does.
+                out.extend(
+                    line.iter()
+                        .map(|p| Shape::circle_filled(screen(p), radius, color)),
+                );
             }
         }
+        let b = design.bounds;
+        let stock =
+            Rect::from_two_pos(t.to_screen(b.min_x, b.min_y), t.to_screen(b.max_x, b.max_y));
+        if settings.show_box {
+            out.push(Shape::rect_filled(stock, 0.0, palette.stock));
+        }
+        out.push(Shape::rect_stroke(
+            stock,
+            0.0,
+            Stroke::new(1.5, palette.outline),
+            egui::StrokeKind::Middle,
+        ));
+        if settings.show_v_path {
+            let path = Stroke::new(1.5, palette.carve_path);
+            for line in &surface.strokes {
+                out.extend(
+                    line.windows(2).map(|pair| {
+                        Shape::line_segment([screen(&pair[0]), screen(&pair[1])], path)
+                    }),
+                );
+            }
+            let ends = surface
+                .strokes
+                .iter()
+                .flatten()
+                .next()
+                .zip(surface.strokes.iter().flatten().last());
+            if let Some((first, last)) = ends {
+                out.push(Shape::circle_filled(screen(first), 5.0, palette.y_axis));
+                out.push(Shape::circle_filled(screen(last), 5.0, palette.x_axis));
+            }
+        }
+        out
     }
 
     /// Converts tool positions to screen polylines, one or more per loop.
